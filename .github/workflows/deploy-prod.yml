@@ -1,8 +1,10 @@
 name: Deploy prod
 
-# main = production (deploy/README.md). Every push to main is tested, then
-# built and deployed to the prod EC2 server through SSM; no AWS keys are
-# stored in GitHub (OIDC role).
+# NOT the live deploy today: prod runs on Render, which deploys main itself
+# (deploy/README.md). This is the planned AWS EC2 path ("Later: AWS" in the
+# README): every push to main would be tested, then built and deployed to the
+# EC2 server through SSM, with no AWS keys stored in GitHub (OIDC role). The
+# deploy job is skipped while the PROD_INSTANCE_ID variable is unset.
 on:
   push:
     branches: [main]

@@ -91,7 +91,7 @@ Postgres is the right call for this domain (relational integrity for the ledger/
 ## 10. Deployment & CI/CD
 
 - **Containerize** the API and the BullMQ worker as separate Docker images/processes from day one, even before you need to scale them independently — retrofitting that split later is more painful than starting with it.
-- **Hosting**: Railway, Render, or Fly.io are the fastest path to production for a Node/Express + Neon + Redis stack and all support the sticky-session/multi-instance needs of Socket.io reasonably well; move to AWS ECS/Fargate later if you need more infra control. Whichever you pick, confirm it supports WebSocket connections cleanly (some serverless-function-style platforms don't).
+- **Hosting**: Railway, Render, or Fly.io are the fastest path to production for a Node/Express + Neon + Redis stack and all support the sticky-session/multi-instance needs of Socket.io reasonably well; move to AWS ECS/Fargate later if you need more infra control. Whichever you pick, confirm it supports WebSocket connections cleanly (some serverless-function-style platforms don't). **Chosen**: Render (dev: free tier; prod: Starter in Singapore with a Render Key Value store), frontends on Cloudflare Pages — see [`deploy/README.md`](../deploy/README.md).
 - **CI**: GitHub Actions — run typecheck, lint, tests (against an ephemeral Neon branch), and migration dry-run on every PR.
 - **Env config**: `dotenv` + a Zod-validated env schema loaded at boot, so a missing/malformed env var fails fast at startup instead of surfacing as a runtime error mid-request.
 

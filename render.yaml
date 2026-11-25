@@ -1,7 +1,9 @@
 # Render Blueprint (https://render.com/docs/blueprint-spec) for the DEV
-# server: deploys the develop branch, after CI passes. Production runs on AWS
-# from main instead (deploy/README.md). Its DATABASE_URL must be the Neon
-# "dev" branch, never prod. NODE_ENV is
+# server: deploys the develop branch, after CI passes. Production is a
+# separate Render service (triloplan-prod, Singapore) that deploys main; it
+# was created through the Render API and isn't described here — see
+# deploy/README.md. This service's DATABASE_URL must be the dev Neon
+# database, never prod. NODE_ENV is
 # "development" on purpose so frontend teams can hit a real URL without real
 # OTP/SMS: it keeps the OTP bypass (OTP_BYPASS_VERIFICATION, otp.service.ts)
 # usable and the two dev-only money endpoints (POST /wallet/dev-credit,

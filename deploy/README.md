@@ -3,11 +3,15 @@
 | | Local | Dev | Prod |
 |---|---|---|---|
 | Branch | `feature/*`, `hotfix/*` | `develop` | `main` |
-| Runs on | your laptop (`npm run dev`) | Render free tier (`render.yaml`) | 1× EC2 t4g.small (this folder) |
-| Database | local Docker Postgres | Neon branch `dev` | Neon branch `main` |
-| Redis | none | none | Valkey on the server |
+| Backend runs on | your laptop (`npm run dev`) | Render free tier, Ohio | Render Starter, Singapore |
+| Backend URL | `http://localhost:4000` | `https://triloapp-plan.onrender.com` | `https://api.trilo.win` |
+| Database | local Docker Postgres | Neon (old project, us-east-2) | Neon project `triloplan-prod` (Singapore) |
+| Redis | none | none | Render Key Value (Starter, persistent, `noeviction`) |
+| Uploads (S3) | local MinIO | dev bucket | prod bucket (Singapore) + Rekognition |
 | `NODE_ENV` / Cashfree | development / sandbox | development / sandbox | production / production |
-| Deploys | — | push to `develop`, after CI passes | push to `main`, after CI passes (`deploy-prod.yml`) |
+| Deploys | — | push to `develop`, after CI passes | push to `main`, after CI passes |
+
+Both Render services use **auto-deploy: after checks pass**, so a push only deploys once the GitHub `build-and-test` check is green.
 
 ## Branch workflow
 
@@ -15,71 +19,85 @@
 2. Release: a PR from `develop` into `main`. Merging deploys prod.
 3. Urgent prod fix: `hotfix/<name>` from `main`, PR into `main`, then merge `main` back into `develop`.
 
-Every migration must keep working with the previous code: `deploy.sh` runs it while the old api is still serving. Add a column in one release; drop the old one in a later release.
+Every migration must keep working with the previous code: Render runs it (pre-deploy command) while the old version is still serving. Add a column in one release; drop the old one in a later release.
 
-## Prod server
+## Prod backend (Render service `triloplan-prod`)
 
+Created through the Render API, not the `render.yaml` blueprint (that file describes dev only).
+
+| Setting | Value |
+|---|---|
+| Region / plan | Singapore / Starter |
+| Build | `npm ci --include=dev && npm run build` (dev deps are needed for `tsc`; `NODE_ENV=production` would skip them) |
+| Pre-deploy | `node dist/db/migrate.js` |
+| Start | `node dist/server.js` |
+| Health check | `/health` |
+| Custom domain | `api.trilo.win` (Cloudflare DNS, CNAME to the onrender.com host, **not** proxied) |
+
+Environment variables are set in the Render dashboard (service → Environment); the full list is in `.env.example`. Prod-specific points:
+
+- `NODE_ENV=production` requires `CASHFREE_ENV=production` (`src/config/env.ts`) and turns off the OTP bypass and the dev money endpoints.
+- `REDIS_URL` is the Key Value store's **internal** connection string. Billing timers (BullMQ) and presence live there, so they survive restarts and deploys.
+- `FIREBASE_PRIVATE_KEY` is stored on one line with `\n` escapes.
+- `USER_APP_URL=https://thebenching.com`: Cashfree returns users there after paying, so it must be the domain users actually log in on, and it must be whitelisted in Cashfree.
+- Phone login goes through Firebase (`/auth/firebase/verify`); Twilio is not configured in prod.
+- Cashfree Payouts keys are not set yet; until they are, withdrawals fail with an error instead of paying out (`src/lib/payout.ts`).
+
+One-off commands (seed, admin) run as Render **jobs** or from the service's **Shell** tab:
+
+```bash
+node dist/db/seed.js                                         # starting config: commission, gifts, packages, VIP, slabs (skips what exists)
+node dist/db/seedAdmin.js +91XXXXXXXXXX admin@example.com 'password-of-8+-chars'
 ```
-Cloudflare (TLS, tunnel) ──▶ EC2 t4g.small: api + valkey + cloudflared (docker compose) ──▶ Neon, S3, Agora, Cashfree
-```
 
-A deploy restarts the api: about 5–15s in which requests fail and sockets reconnect. Billing jobs live in Valkey, so calls continue as long as the restart is shorter than `CALL_DISCONNECT_GRACE_MS` (20s). Deploy off-peak.
+## Uploads (AWS S3, prod)
 
-## One-time AWS setup
+- Bucket in `ap-southeast-1` (same region as the server; Rekognition must be in the bucket's region).
+- Bucket policy: public `s3:GetObject` on `avatar/*` and `gallery/*` only. KYC, chat, support and grievance files stay private and are served through short-lived presigned URLs.
+- CORS: `PUT`, `GET`, `HEAD` from every frontend origin (thebenching.com, www, host, admin, and the old trilo.win ones). **Add any new frontend domain here.**
+- The app's IAM user (`triloplan-prod-app`) may only `PutObject`/`GetObject`/`DeleteObject` in the bucket, `ListBucket` on it (so a missing object returns NotFound, not 403), and `rekognition:DetectModerationLabels`.
 
-Use one region throughout, the same as the Neon project.
+## Frontends (Cloudflare Pages)
 
-1. **ECR**: create a private repository `triloplan-api`, with a lifecycle rule that keeps the last 10 images.
-2. **SSM parameters** (SecureString, all free):
-   - `/triloplan/prod/app/<NAME>`: one per app setting from `.env.example`. Examples: `/triloplan/prod/app/DATABASE_URL` (Neon `main` branch, pooled URL), `NODE_ENV=production`, `CASHFREE_ENV=production`, `BACKEND_PUBLIC_URL`.
-     - Multi-line values (`CASHFREE_PAYOUT_PUBLIC_KEY`, `FIREBASE_PRIVATE_KEY`) are stored on one line with `\n` escapes.
-     - Use `CASHFREE_PAYOUT_PUBLIC_KEY`, not `..._PATH`: there is no `secrets/` folder in the image.
-   - `/triloplan/prod/cloudflare-tunnel-token`: from step 5.
-3. **Server IAM role** (`triloplan-prod-server`). Attach `AmazonSSMManagedInstanceCore` and `AmazonEC2ContainerRegistryReadOnly`, plus this inline policy:
-   ```json
-   {"Version": "2012-10-17", "Statement": [
-     {"Effect": "Allow", "Action": ["ssm:GetParametersByPath", "ssm:GetParameter"],
-      "Resource": ["arn:aws:ssm:<region>:<account>:parameter/triloplan/prod/*", "arn:aws:ssm:<region>:<account>:parameter/triloplan/prod"]}
-   ]}
-   ```
-4. **Launch the server**:
-   - Amazon Linux 2023 (arm64), t4g.small, 20 GB gp3 disk;
-   - the role from step 3, a public IP, and a security group with **no inbound rules**;
-   - user data = `setup-server.sh`.
+| App | Repo (Vaddiarun) | Pages project | Address |
+|---|---|---|---|
+| User | `user_app_dating` | `triloplan-app` | `thebenching.com`, `www.thebenching.com` |
+| Host | `dating_host_app` | `triloplan-host` | `host.thebenching.com` |
+| Admin | `dateingappadminpage` | `triloplan-admin` | `admin.thebenching.com` |
 
-   Then:
-   - create a CloudWatch alarm on `StatusCheckFailed_System` with the EC2 **Recover** action;
-   - add a Data Lifecycle Manager policy for daily disk snapshots, keeping 7.
-5. **Cloudflare**: Zero Trust → Networks → Tunnels → create a tunnel (docker). Copy its token into step 2. Add a public hostname `api.<your domain>` → `http://api:4000`.
-6. **GitHub → AWS (OIDC)**: add the identity provider `token.actions.githubusercontent.com`. Then create the role `triloplan-github-deploy`.
-   - Trust it only for this repo's `production` environment: `"token.actions.githubusercontent.com:sub": "repo:Chinarayudu/triloapp_plan:environment:production"`.
-   - Give it this policy:
-   ```json
-   {"Version": "2012-10-17", "Statement": [
-     {"Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*"},
-     {"Effect": "Allow", "Action": ["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
-       "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"],
-      "Resource": "arn:aws:ecr:<region>:<account>:repository/triloplan-api"},
-     {"Effect": "Allow", "Action": "ssm:SendCommand",
-      "Resource": ["arn:aws:ec2:<region>:<account>:instance/<instance id>", "arn:aws:ssm:<region>::document/AWS-RunShellScript"]},
-     {"Effect": "Allow", "Action": "ssm:GetCommandInvocation", "Resource": "*"}
-   ]}
-   ```
-7. **GitHub settings**:
-   - Create an environment `production` with variables `AWS_REGION`, `AWS_DEPLOY_ROLE_ARN` and `PROD_INSTANCE_ID`.
-   - Add required reviewers if your GitHub plan offers them for this repo. Without them, a merge to `main` deploys straight away.
-   - Protect `main` and `develop`: changes only through PRs, with the `build-and-test` check required.
-8. **Spend**: an AWS Budgets alert at $25/month. Point a free uptime monitor (UptimeRobot) at `https://api.<your domain>/health`.
+- Each repo has `.github/workflows/deploy-prod.yml`: every push to `main` builds with the prod settings (API URL + Firebase web config, set under both `VITE_` and `VIBE_` names) and publishes with `wrangler pages deploy`. It refuses to publish a build that doesn't contain `api.trilo.win`, so a renamed env variable can't silently ship the dev API URL from the repo's `.env`.
+- Each repo needs the secret `CLOUDFLARE_API_TOKEN` (a token with only Account → Cloudflare Pages → Edit).
+- `app.`, `host.` and `admin.trilo.win` 301-redirect to the thebenching.com addresses (Cloudflare redirect rules on the trilo.win zone), keeping path and query string. `api.trilo.win` is not redirected.
+
+## Adding a new frontend domain — checklist
+
+Missing any of these breaks something quietly:
+
+1. Cloudflare: add the domain to the Pages project (Custom domains) and a proxied CNAME to `<project>.pages.dev`.
+2. **Firebase → Authentication → Settings → Authorized domains**: add it, or phone OTP never arrives (`BUG_HISTORY.md`, 2026-11-22).
+3. S3 bucket CORS: add the origin, or uploads fail in the browser.
+4. If it's the user app's main address: update `USER_APP_URL` on Render and whitelist the domain in the Cashfree production dashboard.
 
 ## Dev (Render)
 
-The Render service deploys `develop` (`render.yaml`). Point its `DATABASE_URL` at the Neon `dev` branch. Dev never gets prod keys.
+The Render service deploys `develop` (`render.yaml`). Its `DATABASE_URL` points at the old Neon project. Dev never gets prod keys.
 
-## Useful commands on the server (SSM Session Manager)
+## Later: AWS (Option A)
+
+`Dockerfile`, `docker-compose.prod.yml`, `deploy.sh`, `setup-server.sh` and `.github/workflows/deploy-prod.yml` are the EC2 setup planned for when traffic outgrows one Render instance. They are unused today: the GitHub deploy job is skipped while the repo variable `PROD_INSTANCE_ID` is unset. The one-time AWS setup for that path:
+
+1. **ECR**: private repository `triloplan-api`, lifecycle rule keeping the last 10 images.
+2. **SSM parameters** (SecureString): `/triloplan/prod/app/<NAME>` per app setting, plus `/triloplan/prod/cloudflare-tunnel-token`. Multi-line values on one line with `\n` escapes; use `CASHFREE_PAYOUT_PUBLIC_KEY`, not `..._PATH`.
+3. **Server IAM role** `triloplan-prod-server`: `AmazonSSMManagedInstanceCore`, `AmazonEC2ContainerRegistryReadOnly`, and `ssm:GetParametersByPath`/`ssm:GetParameter` on `parameter/triloplan/prod/*`.
+4. **Server**: Amazon Linux 2023 arm64, t4g.small, 20 GB gp3, no inbound rules, user data = `setup-server.sh`; CloudWatch `StatusCheckFailed_System` alarm with Recover; daily DLM snapshots (keep 7).
+5. **Cloudflare Tunnel** with public hostname `api.<domain>` → `http://api:4000`.
+6. **GitHub OIDC role** `triloplan-github-deploy`, trusted only for `repo:Chinarayudu/triloapp_plan:environment:production`, allowed to push to the ECR repo and `ssm:SendCommand` on the instance.
+7. **GitHub**: environment `production` with `AWS_REGION`, `AWS_DEPLOY_ROLE_ARN`, `PROD_INSTANCE_ID`.
+
+On the server (SSM Session Manager):
 
 ```bash
 cd /opt/triloplan
 sudo docker compose ps
 sudo docker compose logs -f --tail 200 api
-sudo docker compose restart api
 ```

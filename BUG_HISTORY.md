@@ -18,6 +18,14 @@ Copy this for each new entry, filled in, added to the top of the log below.
 
 ---
 
+### [2026-11-22] Phone-login OTP SMS never arrives on a newly deployed frontend domain (app/host.trilo.win)
+
+**Symptom**: After moving the User/Host apps to `app.trilo.win` / `host.trilo.win` (Cloudflare Pages), no OTP SMS arrived. Nothing reached the backend — Firebase sends the SMS, the backend only verifies the ID token afterwards (`POST /user|host/auth/firebase/verify`). The apps' error text for this case is "Login isn't enabled for this website yet (Firebase authorized domains)" (`auth/unauthorized-domain`).
+**Root cause**: Firebase Phone Auth only works from origins in Firebase → Authentication → Settings → **Authorized domains**. The list still had only `localhost`, the firebaseapp/web.app domains and the old Vercel domains. Configuration, not code: phone sign-in was enabled, SMS region policy allowed `IN`, and reCAPTCHA Enterprise phone enforcement was OFF (so no separate reCAPTCHA key domain list applies).
+**Affected files**: none — Firebase project `triloplan` settings only.
+**Fix**: added `app.trilo.win` and `host.trilo.win` to the authorized domains (existing entries kept), via the Identity Toolkit admin API (`PATCH https://identitytoolkit.googleapis.com/admin/v2/projects/triloplan/config?updateMask=authorizedDomains`) with the Firebase service-account key; read back to confirm. **Any future frontend domain must be added here too.** If reCAPTCHA Enterprise phone enforcement is ever turned on, also add the domains to that web key.
+**Call sites checked**: both frontends' `src/lib/phoneAuth.js` (User app reads `VITE_FIREBASE_*`, Host app `VIBE_FIREBASE_*`; prod builds contain all four values, so the Firebase path is active, not the backend `/auth/otp` fallback). Admin app logs in by email/password — not affected.
+
 ### [2026-10-13] Host photos are `http://localhost:9000/triloplan-local-fake-bucket/...` URLs (rewards table, host list, profile)
 
 **Symptom**: `GET /host/me/rewards` returned `tiers[].host.imageUrl` = `http://localhost:9000/triloplan-local-fake-bucket/avatar/<hostId>/<uuid>.jpg` — a URL no app can load. The same broken URL showed anywhere that account's `avatarUrl` is used.
