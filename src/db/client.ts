@@ -12,9 +12,15 @@ import * as schema from "./schema";
 // the production/staging connection.
 const isLocalDatabase = /^(localhost|127\.0\.0\.1)$/.test(new URL(env.DATABASE_URL).hostname);
 
+// max: pg's default of 10 was the bottleneck in the 2026-11 load test — at
+// 500 people on calls all 10 connections stayed busy and billing ticks queued
+// behind ordinary requests until some never ran on time. Prod's DATABASE_URL
+// is Neon's pooled (PgBouncer) endpoint, which takes thousands of client
+// connections, so 25 per server instance costs nothing there.
 export const pool = new Pool({
   connectionString: env.DATABASE_URL,
   ssl: isLocalDatabase ? false : { rejectUnauthorized: true },
+  max: 25,
 });
 
 export const db = drizzle(pool, { schema });
