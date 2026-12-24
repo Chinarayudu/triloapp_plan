@@ -204,10 +204,24 @@ describe("Support bot", () => {
         .set(bearer(host.accessToken))
         .send({ subject: "KYC", category: "kyc", content: "Is my KYC approved?" });
       const ticketId = broken.body.ticket.id as string;
-      await vi.waitFor(async () => {
-        const thread = await request(app).get(`/host/me/support/tickets/${ticketId}`).set(bearer(host.accessToken));
-        expect(thread.body.ticket).toMatchObject({ needsAgent: true, handoffReason: "The assistant hit an error" });
-      });
+      // The customer is told a person will reply, not left with no answer.
+      const expectHandedOffAndTold = (id: string) =>
+        vi.waitFor(async () => {
+          const thread = await request(app).get(`/host/me/support/tickets/${id}`).set(bearer(host.accessToken));
+          expect(thread.body.ticket).toMatchObject({ needsAgent: true, handoffReason: "The assistant hit an error" });
+          const botMessages = thread.body.messages.filter((m: { sender: string }) => m.sender === "bot");
+          expect(botMessages).toHaveLength(1);
+          expect(botMessages[0].content).toContain("passed this to our support team");
+        });
+      await expectHandedOffAndTold(ticketId);
+
+      // Switched on without an API key: handed to a person the same way, never silent.
+      env.ANTHROPIC_API_KEY = undefined;
+      const noKey = await request(app)
+        .post("/host/me/support/tickets")
+        .set(bearer(host.accessToken))
+        .send({ subject: "Payout", category: "other", content: "Where is my withdrawal?" });
+      await expectHandedOffAndTold(noKey.body.ticket.id as string);
     } finally {
       await setBot(BOT_OFF);
     }

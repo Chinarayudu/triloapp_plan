@@ -264,10 +264,6 @@ const handoffInput = z.object({ reason: z.string().min(1).max(500), summary: z.s
 export async function replyAsBot(ticketId: string): Promise<void> {
   const config = await getCurrentBotConfig();
   if (!config.enabled) return;
-  if (!env.ANTHROPIC_API_KEY) {
-    logger.warn({ ticketId }, "Support bot is switched on but ANTHROPIC_API_KEY isn't set — not replying");
-    return;
-  }
 
   const ticket = await getTicket(ticketId);
   if (ticket.status === "closed" || ticket.needsAgent) return;
@@ -277,6 +273,12 @@ export async function replyAsBot(ticketId: string): Promise<void> {
   // Only answer when the owner spoke last (a rerun after two quick messages may find nothing new).
   const last = history[history.length - 1];
   if (!last || (last.sender !== "host" && last.sender !== "user")) return;
+
+  // Checked only once the bot should answer, so a missing key hands this ticket
+  // to a person instead of leaving the customer with no reply at all.
+  if (!env.ANTHROPIC_API_KEY) {
+    throw new Error("Support bot is switched on but ANTHROPIC_API_KEY isn't set");
+  }
 
   const botReplies = history.filter((m) => m.sender === "bot").length;
   if (botReplies >= config.maxRepliesPerTicket) {
@@ -403,11 +405,19 @@ async function replyAsBotSafely(ticketId: string): Promise<void> {
     await replyAsBot(ticketId);
   } catch (err) {
     // The person must never be left waiting on a bot that failed — the ticket
-    // goes to the admin queue instead.
+    // goes to the admin queue, and they're told so.
     logger.error({ err, ticketId }, "Support bot failed to reply");
-    await markNeedsAgent(ticketId, "The assistant hit an error").catch((markErr) =>
-      logger.error({ err: markErr, ticketId }, "Could not hand a failed support-bot ticket to a person"),
-    );
+    try {
+      await markNeedsAgent(ticketId, "The assistant hit an error");
+      const ticket = await getTicket(ticketId);
+      const history = await listMessages(ticketId);
+      // A staff reply (or a closed ticket) already says more than the hand-off note would.
+      if (ticket.status !== "closed" && !history.some((m) => m.sender === "agent")) {
+        await addBotMessage(ticket, HANDOFF_TEXT);
+      }
+    } catch (handoffErr) {
+      logger.error({ err: handoffErr, ticketId }, "Could not hand a failed support-bot ticket to a person");
+    }
   }
 }
 
