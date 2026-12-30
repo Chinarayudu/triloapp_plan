@@ -1,22 +1,21 @@
 import { DetectModerationLabelsCommand, RekognitionClient } from "@aws-sdk/client-rekognition";
 import { env } from "../config/env";
+import { getObjectBytes } from "./s3";
 
 // Automated check of chat photos with AWS Rekognition's moderation labels,
-// run on the uploaded S3 object before the photo is delivered. Uses the same
-// AWS credentials as S3 (the IAM user also needs
-// rekognition:DetectModerationLabels). Not run against MinIO (local dev and
-// tests), where there's no Rekognition to call.
+// run on the uploaded object before the photo is delivered. The image bytes
+// are sent directly (not an S3Object reference) because storage may be
+// Cloudflare R2, which Rekognition can't read from. Its own AWS keys
+// (REKOGNITION_*); the IAM user needs rekognition:DetectModerationLabels.
+// Not configured in local dev and tests, where the check is skipped.
 
-const moderationConfigured = Boolean(
-  env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY && env.AWS_REGION && env.AWS_S3_BUCKET_NAME && !env.AWS_S3_ENDPOINT,
-);
-
-const client = moderationConfigured
-  ? new RekognitionClient({
-      region: env.AWS_REGION,
-      credentials: { accessKeyId: env.AWS_ACCESS_KEY_ID!, secretAccessKey: env.AWS_SECRET_ACCESS_KEY! },
-    })
-  : undefined;
+const client =
+  env.REKOGNITION_ACCESS_KEY_ID && env.REKOGNITION_SECRET_ACCESS_KEY && env.REKOGNITION_REGION
+    ? new RekognitionClient({
+        region: env.REKOGNITION_REGION,
+        credentials: { accessKeyId: env.REKOGNITION_ACCESS_KEY_ID, secretAccessKey: env.REKOGNITION_SECRET_ACCESS_KEY },
+      })
+    : undefined;
 
 // Top-level Rekognition categories (both label taxonomy versions) that are
 // never allowed in chat: 18+ content is prohibited on this platform, and so
@@ -26,13 +25,15 @@ const MIN_CONFIDENCE = 80;
 
 export type ImageCheck = { checked: false } | { checked: true; allowed: boolean; labels: string[] };
 
-// Throws if Rekognition can't be reached — the caller refuses the photo
-// rather than delivering it unchecked.
+// Throws if the image can't be read or Rekognition can't be reached — the
+// caller refuses the photo rather than delivering it unchecked. Callers cap
+// the upload at 5 MB, which is also Rekognition's limit for inline bytes.
 export async function checkChatImage(key: string): Promise<ImageCheck> {
   if (!client) return { checked: false };
+  const bytes = await getObjectBytes(key);
   const result = await client.send(
     new DetectModerationLabelsCommand({
-      Image: { S3Object: { Bucket: env.AWS_S3_BUCKET_NAME, Name: key } },
+      Image: { Bytes: bytes },
       MinConfidence: MIN_CONFIDENCE,
     }),
   );

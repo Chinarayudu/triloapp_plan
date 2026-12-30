@@ -7,7 +7,7 @@
 | Backend URL | `http://localhost:4000` | `https://triloapp-plan.onrender.com` | `https://api.trilo.win` |
 | Database | local Docker Postgres | Neon (old project, us-east-2) | Neon project `triloplan-prod` (Singapore) |
 | Redis | none | none | Render Key Value (Starter, persistent, `noeviction`) |
-| Uploads (S3) | local MinIO | dev bucket | prod bucket (Singapore) + Rekognition |
+| Uploads | local MinIO | Cloudflare R2 dev bucket | Cloudflare R2 prod bucket (Asia-Pacific) + AWS Rekognition |
 | `NODE_ENV` / Cashfree | development / sandbox | development / sandbox | production / production |
 | Deploys | — | push to `develop`, after CI passes | push to `main`, after CI passes |
 
@@ -50,12 +50,15 @@ node dist/db/seed.js                                         # starting config: 
 node dist/db/seedAdmin.js +91XXXXXXXXXX admin@example.com 'password-of-8+-chars'
 ```
 
-## Uploads (AWS S3, prod)
+## Uploads (Cloudflare R2)
 
-- Bucket in `ap-southeast-1` (same region as the server; Rekognition must be in the bucket's region).
-- Bucket policy: public `s3:GetObject` on `avatar/*` and `gallery/*` only. KYC, chat, support and grievance files stay private and are served through short-lived presigned URLs.
-- CORS: `PUT`, `GET`, `HEAD` from every frontend origin (thebenching.com, www, host, admin, and the old trilo.win ones). **Add any new frontend domain here.**
-- The app's IAM user (`triloplan-prod-app`) may only `PutObject`/`GetObject`/`DeleteObject` in the bucket, `ListBucket` on it (so a missing object returns NotFound, not 403), and `rekognition:DetectModerationLabels`.
+Moved from AWS S3 to R2 in 2026-12, when the AWS account was blocked. The app talks to R2 through the same S3 SDK (`src/lib/s3.ts`), so the settings keep their `AWS_S3_*` names:
+
+- `AWS_S3_ENDPOINT` = `https://<cloudflare-account-id>.r2.cloudflarestorage.com`, `AWS_REGION` = `auto`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` = an R2 API token's S3 keys (Object Read & Write, scoped to the one bucket).
+- `AWS_S3_PUBLIC_URL` = the bucket's public custom domain (`https://media.trilo.win` on prod). Avatar and gallery URLs are built from it; the server refuses to start with an R2 endpoint and no public URL.
+- Only `avatar/*` and `gallery/*` may be public. A custom domain exposes the whole bucket, so a WAF custom rule on the trilo.win zone blocks every other path on the media hostname. KYC, chat, support and grievance files are served only through short-lived presigned URLs.
+- CORS on the bucket: `PUT`, `GET`, `HEAD` from every frontend origin (thebenching.com, www, host, admin). **Add any new frontend domain here.**
+- Chat-photo moderation stays on AWS Rekognition with its own keys: `REKOGNITION_ACCESS_KEY_ID`/`REKOGNITION_SECRET_ACCESS_KEY`/`REKOGNITION_REGION` (IAM user allowed only `rekognition:DetectModerationLabels`). Images are sent as bytes, not an S3 reference. Production refuses to start without these.
 
 ## Frontends (Cloudflare Pages)
 
@@ -75,7 +78,7 @@ Missing any of these breaks something quietly:
 
 1. Cloudflare: add the domain to the Pages project (Custom domains) and a proxied CNAME to `<project>.pages.dev`.
 2. **Firebase → Authentication → Settings → Authorized domains**: add it, or phone OTP never arrives (`BUG_HISTORY.md`, 2026-11-22).
-3. S3 bucket CORS: add the origin, or uploads fail in the browser.
+3. R2 bucket CORS: add the origin, or uploads fail in the browser.
 4. If it's the user app's main address: update `USER_APP_URL` on Render and whitelist the domain in the Cashfree production dashboard.
 
 ## Dev (Render)

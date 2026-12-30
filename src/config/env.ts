@@ -72,10 +72,20 @@ const envSchema = z.object({
   AWS_SECRET_ACCESS_KEY: z.string().optional(),
   AWS_REGION: z.string().optional(),
   AWS_S3_BUCKET_NAME: z.string().optional(),
-  // Optional override for an S3-compatible endpoint (MinIO in CI/local
-  // dev — see .github/workflows/ci.yml) — omit entirely to talk to real
-  // AWS. Never set in production.
+  // Optional override for an S3-compatible endpoint — local MinIO in CI/dev
+  // (see .github/workflows/ci.yml), Cloudflare R2 in production (moved off
+  // AWS S3 when the AWS account was blocked, 2026-12). Omit to talk to AWS S3.
   AWS_S3_ENDPOINT: z.string().optional(),
+  // Where avatar/gallery files are publicly readable, e.g. the R2 bucket's
+  // custom domain. R2's S3 endpoint itself never serves unsigned reads, so
+  // a non-local AWS_S3_ENDPOINT requires this (guard below).
+  AWS_S3_PUBLIC_URL: z.string().url().optional(),
+  // Optional as a group — AWS Rekognition for chat-photo moderation
+  // (lib/imageModeration.ts). Separate from the storage keys above because
+  // storage can live outside AWS (R2). Required in production (guard below).
+  REKOGNITION_ACCESS_KEY_ID: z.string().optional(),
+  REKOGNITION_SECRET_ACCESS_KEY: z.string().optional(),
+  REKOGNITION_REGION: z.string().optional(),
   // Optional as a group, same convention — agoraToken.ts falls back to a
   // clearly-fake stub token when these are missing rather than failing,
   // since call flows still need to be buildable/testable without a real
@@ -177,6 +187,21 @@ if (parsed.data.AWS_S3_ENDPOINT && isLocalHost(parsed.data.AWS_S3_ENDPOINT) && !
     "AWS_S3_ENDPOINT is a local MinIO but DATABASE_URL is a shared database — uploads would save localhost URLs into it. " +
       "Use a local database with local MinIO, or real S3 settings (no AWS_S3_ENDPOINT) with the shared database.",
   );
+  process.exit(1);
+}
+
+if (parsed.data.AWS_S3_ENDPOINT && !isLocalHost(parsed.data.AWS_S3_ENDPOINT) && !parsed.data.AWS_S3_PUBLIC_URL) {
+  console.error("AWS_S3_ENDPOINT is a hosted S3-compatible store (e.g. R2) — set AWS_S3_PUBLIC_URL so avatar/gallery URLs are loadable");
+  process.exit(1);
+}
+
+// Without Rekognition, chat photos would be delivered unchecked — 18+ content
+// is prohibited on this platform.
+const rekognitionConfigured = Boolean(
+  parsed.data.REKOGNITION_ACCESS_KEY_ID && parsed.data.REKOGNITION_SECRET_ACCESS_KEY && parsed.data.REKOGNITION_REGION,
+);
+if (parsed.data.NODE_ENV === "production" && !rekognitionConfigured) {
+  console.error("NODE_ENV=production requires REKOGNITION_ACCESS_KEY_ID/REKOGNITION_SECRET_ACCESS_KEY/REKOGNITION_REGION (chat-photo moderation)");
   process.exit(1);
 }
 

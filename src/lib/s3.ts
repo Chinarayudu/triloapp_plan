@@ -68,12 +68,24 @@ export function getBucketName(): string {
   return env.AWS_S3_BUCKET_NAME!;
 }
 
+// The object's bytes, for sending an image to Rekognition directly — it can
+// only read S3Object references from AWS S3, not from R2.
+export async function getObjectBytes(key: string): Promise<Uint8Array> {
+  const result = await requireS3Client().send(new GetObjectCommand({ Bucket: env.AWS_S3_BUCKET_NAME, Key: key }));
+  if (!result.Body) throw new Error(`Object storage returned no body for ${key}`);
+  return result.Body.transformToByteArray();
+}
+
 // Gallery media is meant to be publicly viewable on a host's profile,
 // unlike KYC docs — this builds the final URL to store, not a short-lived
-// presigned one. Requires the bucket (or this key's prefix) to actually be
-// configured public-read; that's an S3 bucket-policy setting, not something
-// this code can enforce.
+// presigned one. Requires avatar/* and gallery/* (only) to actually be
+// publicly readable — on R2 that's the public custom domain plus a
+// Cloudflare rule blocking every other prefix (deploy/README.md); not
+// something this code can enforce.
 export function getPublicUrl(key: string): string {
+  if (env.AWS_S3_PUBLIC_URL) {
+    return `${env.AWS_S3_PUBLIC_URL.replace(/\/$/, "")}/${key}`;
+  }
   if (env.AWS_S3_ENDPOINT) {
     return `${env.AWS_S3_ENDPOINT}/${env.AWS_S3_BUCKET_NAME}/${key}`; // MinIO path-style (CI/local dev)
   }
